@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Video Clipper</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --border:#2b3442; --text:#e6edf3; --muted:#8b98a8;
+    --accent:#2ea6ff; --accent2:#7dd3fc; --danger:#f07178; --ok:#7fce6d; --radius:10px; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header{ padding:20px 24px; border-bottom:1px solid var(--border); }
+  header h1{ margin:0; font-size:20px; } header p{ margin:4px 0 0; color:var(--muted); font-size:13px; }
+  main{ max-width:1100px; margin:0 auto; padding:24px; display:grid; gap:20px; }
+  .panel{ background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); padding:18px; }
+  .panel h2{ margin:0 0 12px; font-size:15px; color:var(--accent2); }
+  label{ display:block; margin:10px 0 4px; font-size:13px; color:var(--muted); }
+  select, input[type=file], input[type=number]{ width:100%; padding:8px 10px; background:#0b0f14; border:1px solid var(--border);
+    border-radius:6px; color:var(--text); font:inherit; }
+  input[type=file]{ padding:10px; }
+  button{ background:var(--accent); color:#041018; border:0; border-radius:6px; padding:10px 16px; font-weight:600; cursor:pointer; }
+  button:hover{ filter:brightness(1.1); } button:disabled{ opacity:.5; cursor:not-allowed; }
+  .row{ display:flex; gap:10px; flex-wrap:wrap; } .row > *{ flex:1 1 200px; }
+  .hint{ font-size:12px; color:var(--muted); }
+  #status{ display:none; color:var(--muted); }
+  #status.on{ display:block; }
+  progress{ width:100%; height:10px; border-radius:5px; }
+  .clips{ display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:14px; }
+  .clip{ border:1px solid var(--border); border-radius:var(--radius); padding:12px; background:#11161d; }
+  .clip .bar{ height:6px; border-radius:3px; background:linear-gradient(90deg, var(--accent) calc(var(--v)*1%), #263140 calc(var(--v)*1%)); margin-bottom:8px; }
+  .clip h3{ margin:0 0 4px; font-size:15px; }
+  .clip .meta{ font-size:12px; color:var(--muted); }
+  .badge{ display:inline-block; padding:1px 8px; border-radius:20px; font-size:11px; }
+  .b1{ background:#173c57; color:var(--accent2); } .b2{ background:#3a2d0f; color:#f5c269; } .b3{ background:#2c1133; color:#daa0f0; }
+  details{ margin-top:8px; font-size:12px; color:var(--muted); }
+  details summary{ cursor:pointer; color:var(--accent2); }
+  .actions{ display:flex; gap:8px; margin-top:10px; }
+  .actions a{ flex:1; text-align:center; text-decoration:none; padding:7px 0; border-radius:6px; font-size:13px; font-weight:600; }
+  .dl-v{ background:#12314c; color:var(--accent2); } .dl-a{ background:#2d2110; color:#f5c269; }
+  .kmsg{ font-size:12px; color:var(--danger); } .kmsg.ok{ color:var(--ok); }
+  .banner{ background:#2d2110; border:1px solid #5a3f10; color:#f5c269; font-size:13px; }
+  #need{ display:none; }
+  table{ width:100%; border-collapse:collapse; font-size:13px; } th,td{ text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); }
+  .on{ display:block; } .off{ display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Video Clipper</h1>
+  <p>Upload a video → get ranked 10–60&nbsp;s clips. Local by default; optional API models for virality judging. {{ 'ffmpeg ready' if ffmpeg_ok else '⚠ ffmpeg not found - clipping disabled' }}</p>
+</header>
+
+<div id="need" class="banner panel">
+  <strong>Heads up:</strong> For virality judging with an API model, the server needs an API key in its environment
+  (e.g. <code>OPENAI_API_KEY</code>). None are set, so clips will still be ranked by the built-in heuristic.
+  The dropdown below only shows models with a key configured.
+</div>
+
+<main>
+  <section class="panel">
+    <h2>1 &nbsp;Choose the model</h2>
+    <label for="model">Model to judge virality (and write the caption)</label>
+    <select id="model" name="model">
+      <option value="off" selected>No model — heuristic ranking only</option>
+      <optgroup label="🤖 API Models (need a server-side API key)">
+        {% for m in models %}
+        <option value="{{ m.id }}" {% if not m.configured %}disabled{% endif %}>
+          {{ m.company }} — {{ m.model }}{% if not m.configured %} (no key set){% endif %}
+        </option>
+        {% endfor %}
+        <option value="custom:" {% if not custom_configured %}disabled{% endif %}>
+          Custom API — my own endpoint + key{% if not custom_configured %} (not configured){% endif %}
+        </option>
+      </optgroup>
+      <optgroup label="🏠 Local (Ollama or any OpenAI-compatible server)">
+        <option value="local:llama3.2">Local — llama3.2 (default)</option>
+        <option value="local:">Local — type your model name in the box below</option>
+      </optgroup>
+    </select>
+    <input type="text" id="local_model" placeholder="e.g. mistral:7b, qwen2.5:7b" style="display:none">
+    <div id="custom_box" style="display:none; border:1px solid var(--border); border-radius:8px; padding:12px; margin:12px 0;">
+      <label for="custom_endpoint" style="margin-top:0">Endpoint URL (OpenAI-compatible, must be https:// unless running locally)</label>
+      <input type="url" id="custom_endpoint" placeholder="https://api.example.com/v1">
+      <label for="custom_model">Model name (optional — some servers ignore it)</label>
+      <input type="text" id="custom_model" placeholder="e.g. my-model-7b">
+      <label for="custom_key">API key (sent to the server once, saved locally, never shown again)</label>
+      <input type="password" id="custom_key" placeholder="sk-…" autocomplete="off">
+      <button type="button" id="save_custom" style="margin-top:10px">Save endpoint &amp; key</button>
+      <p class="hint" id="custom_msg" style="display:none"></p>
+    </div>
+    <div id="custom_configured" style="display:none">
+      <p class="hint" style="color:var(--ok); margin:8px 0 0">Custom endpoint + API key saved. It is used server-side only; the browser never sees it again.</p>
+    </div>
+    <p class="hint">Local servers must be on 127.0.0.1:11434 (Ollama) — set <code>LOCAL_BASE_URL</code> to change<br>
+      API models talk to their company's servers; uploads stay on this machine either way.</p>
+  </section>
+
+  <section class="panel">
+    <h2>2 &nbsp;Video</h2>
+    <label for="file">Import (10 most used formats)</label>
+    <input type="file" id="file" name="file" accept=".mp4,.mov,.m4v,.webm,.mkv,.avi,.mpeg,.mpg,.flv,.wmv">
+    <p class="hint">MP4 · MOV · M4V · WebM · MKV · AVI · MPEG · MPG · FLV · WMV</p>
+    <div class="row">
+      <div>
+        <label for="out_format">Export format</label>
+        <select id="out_format">
+          {% for f in export_formats %}<option value="{{ f.id }}">{{ f.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="include_audio">Audio track</label>
+        <select id="include_audio">
+          <option value="1" selected>Video + audio</option>
+          <option value="0">Video only (silent)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div><label for="min_len">Min clip length (s)</label><input type="number" id="min_len" min="10" max="60" value="10"></div>
+      <div><label for="max_len">Max clip length (s)</label><input type="number" id="max_len" min="10" max="60" value="45"></div>
+    </div>
+    <button id="go">Upload &amp; cut</button>
+    <div id="status">
+      <p id="stage"></p><progress id="pbar" max="100" value="0"></progress>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>3 &nbsp;Ranked clips <span class="hint" id="rnote"></span></h2>
+    <p class="hint">Order = virality score. The score blends a deterministic local heuristic
+      (visual novelty, scene changes, audio energy) with the model's judgement when one is used.
+      No tool can <em>guarantee</em> a video goes viral — this ranks hooks, not fame.</p>
+    <div class="clips" id="clips">
+      <p class="hint" style="grid-column:1/-1">Upload a video to see ranked clips.</p>
+    </div>
+  </section>
+
+  <p class="hint" style="color:#5a6b7c">Separate downloads: each clip has a <b>Video</b> button and an <b>Audio only</b> (MP3) button.<br>
+  Privacy: uploaded files are never sent to model companies unless they're used for judging frames; clips are deleted after download or 2&nbsp;hours.</p>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const clipBox = $('clips'), statusBox = $('status'), stage = $('stage'), pbar = $('pbar');
+  const goBtn = $('go'), fileInput = $('file'), modelSel = $('model'), localModel = $('local_model');
+  const customBox = $('custom_box'), customEndpoint = $('custom_endpoint'), customModel = $('custom_model');
+  const customKey = $('custom_key'), saveCustomBtn = $('save_custom'), customMsg = $('custom_msg');
+
+  // Show the local model-name box only for the "type your own" local option.
+  function syncLocalField() {
+    if (modelSel.value === 'local:') {
+      localModel.style.display = 'block';   // custom local model
+      localModel.focus();
+    } else {
+      localModel.style.display = 'none';    // API/off/llama3.2: not needed
+    }
+    // Custom fields visibility
+    if (modelSel.value === 'custom:') {
+      customBox.style.display = 'block';
+    } else {
+      customBox.style.display = 'none';
+    }
+    // Show the "saved" note only when custom is selected AND configured
+    const chosen = modelSel.value === 'custom:';
+    const confd = $('custom_configured');
+    if (confd) confd.style.display = (chosen && modelSel.options[modelSel.selectedIndex] && !modelSel.options[modelSel.selectedIndex].disabled) ? 'block' : 'none';
+  }
+  modelSel.addEventListener('change', syncLocalField);
+  syncLocalField();
+
+  saveCustomBtn.addEventListener('click', () => {
+    const kd = new FormData();
+    kd.append('endpoint', customEndpoint.value.trim());
+    kd.append('model', customModel.value.trim());
+    kd.append('key', customKey.value);
+    saveCustomBtn.disabled = true;
+    customMsg.className = 'hint'; customMsg.style.display = 'block'; customMsg.textContent = 'Saving…';
+    fetch('/api/custom-key', { method: 'POST', body: kd })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          customMsg.className = 'kmsg'; customMsg.style.display = 'block';
+          customMsg.textContent = d.error || 'Could not save.';
+          saveCustomBtn.disabled = false;
+          return;
+        }
+        customMsg.className = 'kmsg ok'; customMsg.style.display = 'block';
+        customMsg.textContent = 'Saved. You can now select “Custom API” and it will be used for judging.';
+        customKey.value = '';               // never leave the key in the page
+        // Enable the custom option (it was disabled if not configured) and select it
+        modelSel.querySelector('option[value="custom:"]').disabled = false;
+        modelSel.value = 'custom:';
+        syncLocalField();
+        $('need').style.display = 'none';
+      })
+      .catch(e => {
+        customMsg.className = 'kmsg'; customMsg.style.display = 'block';
+        customMsg.textContent = 'Network error: ' + e;
+        saveCustomBtn.disabled = false;
+      });
+  });
+
+  // Warn when no API keys are configured at all
+  fetch('/api/config').then(r=>r.json()).then(cfg => {
+    if ((!cfg.configured_ids || cfg.configured_ids.length === 0) && !(cfg.custom && cfg.custom.configured)) {
+      $('need').style.display = 'block';
+    }
+  }).catch(()=>{});
+
+  function fmtParent(fmt) {
+    return {
+      mp4: ['mp4'], webm: ['webm'], gif: ['gif'], mov: ['mov'], mkv: ['mkv'],
+      avi: ['avi'], mpeg: ['mpeg'], flv: ['flv'], wmv: ['wmv'], jpg: ['jpg']
+    }[fmt] || ['mp4'];
+  }
+
+  function render(clips) {
+    clipBox.innerHTML = '';
+    if (!clips || !clips.length) {
+      clipBox.innerHTML = '<p class="hint" style="grid-column:1/-1">No clips yet.</p>';
+      return;
+    }
+    clips.forEach((c, i) => {
+      const fmt = $('out_format').value;
+      const ext = fmtParent(fmt)[0];
+      const el = document.createElement('div');
+      el.className = 'clip';
+      el.innerHTML =
+        `<div class="bar" style="--v:${Math.max(2, c.final_score)}"></div>` +
+        `<h3>#${c.rank} — ${c.length_s}s</h3>` +
+        `<div class="meta">starts ${c.start}s · virality ${c.final_score}/100` +
+        (c.model_score !== undefined ? ` · model ${Math.round(c.model_score)}/100` : '') + `</div>` +
+        `<span class="badge b1">${Math.round(c.final_score)}</span> ` +
+        (c.verdict && c.verdict.caption ? `<span class="badge b2">${esc(c.verdict.caption).slice(0, 40)}…</span>` : '') +
+        `<details>` +
+          (c.verdict && c.verdict.rationale ? `<summary>Why</summary><p>${esc(c.verdict.rationale)}</p>` : '') +
+          (c.verdict && c.verdict.hashtags && c.verdict.hashtags.length ? `<p><b>Tags:</b> ${c.verdict.hashtags.map(esc).join(' ')}</p>` : '') +
+        `</details>` +
+        `<div class="actions">` +
+          `<a class="dl-v" href="/clips/${encodeURIComponent(c.job)}/${encodeURIComponent(c.file_with_ext || c.file)}?fmt=${encodeURIComponent(fmt)}" download>⬇ Video (${ext.toUpperCase()}) ⬇</a>` +
+          `<a class="dl-a" href="/audio/${encodeURIComponent(c.job)}/${encodeURIComponent(c.file_with_ext || c.file)}" download>⬇ Audio (MP3)</a>` +
+        `</div>`;
+      clipBox.appendChild(el);
+    });
+  }
+
+  function esc(s) {
+    const d = document.createElement('div');
+    d.textContent = s || '';
+    return d.innerHTML;
+  }
+
+  function poll(jid) {
+    fetch('/api/job/' + jid).then(r => r.json()).then(j => {
+      if (!j || j.error) { stage.textContent = 'Job error: ' + (j && j.error); statusBox.className = 'on'; return; }
+      stage.textContent = j.stage || '…';
+      pbar.value = j.progress || 0;
+      if (j.status === 'done') {
+        statusBox.className = 'off';
+        goBtn.disabled = false;
+        if (j.clips) { render(j.clips.map(c => ({...c, job: j.id, file_with_ext: c.file}))); }
+        else { render([]); }
+        $('rnote').textContent = '— ' + (j.clips || []).length + ' clips ready';
+        return;
+      }
+      if (j.status === 'error') {
+        stage.textContent = 'Error: ' + (j.error || 'unknown');
+        goBtn.disabled = false;
+        return;
+      }
+      setTimeout(() => poll(jid), 1500);
+    }).catch(() => setTimeout(() => poll(jid), 2000));
+  }
+
+  goBtn.addEventListener('click', () => {
+    const f = fileInput.files[0];
+    if (!f) { alert('Choose a video file first.'); return; }
+    const minLen = Math.max(10, Math.min(60, parseInt($('min_len').value || '10', 10)));
+    const maxLen = Math.max(minLen, Math.min(60, parseInt($('max_len').value || '45', 10)));
+    const fd = new FormData();
+    fd.append('file', f);
+    let modelVal = modelSel.value;
+    if (modelSel.value.startsWith('local:') && localModel.value.trim()) {
+      modelVal = 'local:' + localModel.value.trim();
+    }
+    if (modelSel.value === 'custom:' && customModel.value.trim()) {
+      modelVal = 'custom:' + customModel.value.trim();
+    }
+    fd.append('model', modelVal);
+    fd.append('min_len', minLen);
+    fd.append('max_len', maxLen);
+    fd.append('out_format', $('out_format').value);
+    fd.append('include_audio', $('include_audio').value);
+
+    goBtn.disabled = true;
+    stage.textContent = 'Uploading…';
+    statusBox.className = 'on';
+    clipBox.innerHTML = '<p class="hint" style="grid-column:1/-1">Working…</p>';
+
+    fetch('/upload', { method: 'POST', body: fd })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) { stage.textContent = 'Upload error: ' + (d.error || 'unknown'); goBtn.disabled = false; return; }
+        $('rnote').textContent = '';
+        pbar.value = 5;
+        poll(d.job);
+      })
+      .catch(e => { stage.textContent = 'Network error: ' + e; goBtn.disabled = false; });
+  });
+</script>
+</body>
+</html>
