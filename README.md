@@ -9,7 +9,7 @@ Built with Flask + a bundled static ffmpeg binary — no system ffmpeg install n
 ## Quick start
 
 ```bash
-cd /home/oly/ai-video-clipper
+cd /your-downloaded-directory
 ./.venv/bin/python app.py          # serves on http://127.0.0.1:5001
 ```
 
